@@ -124,7 +124,10 @@ def prepare_data_batch(
         print("Constructing done.")
 
     mydataset = myDataset(g_list)
-    dataloader = GraphDataLoader(mydataset, batch_size=1, shuffle=False, pin_memory=True)
+    dataloader = GraphDataLoader(
+        mydataset, batch_size=1, shuffle=False, pin_memory=True,
+        num_workers=4,
+    )
     adata.uns['dataloader'] = dataloader
 
     return adata
