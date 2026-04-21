@@ -131,7 +131,7 @@ class Runner:
                 If True (default), run the GCN forward and adjacency-reconstruction losses under `torch.autocast(cuda, bf16)`. The discriminator/MIM block is kept in fp32 for numerical stability (log near 1.0).
         Returns:
             adata: AnnData
-                Anndata object with learned embeddings (stored in `adata.obsm['X_scniche']`) and training loss (stored in `adata.uns['loss']`).
+                Anndata object with learned embeddings (stored in `adata.obsm['X_scniche']`). Training diagnostics (loss_history, lr_history, early_stop) live on the Runner and are persisted via `Runner.save()` — they are intentionally kept off `adata` so the returned object is downstream-ready without carrying training scaffolding.
         """
 
         # to device
@@ -231,9 +231,9 @@ class Runner:
         self.model.eval()
         _, _, z = self.model.forward(self.graph, self.feat, self.device)
 
-        self.adata.uns['loss'] = loss_all
-        self.adata.uns['lr_history'] = lr_all
-        self.adata.uns['early_stop'] = {
+        self.loss_history = loss_all
+        self.lr_history = lr_all
+        self.early_stop = {
             'best_epoch': best_epoch + 1,
             'best_loss': best_loss,
             'stopped_epoch': stopped_epoch,
@@ -246,12 +246,12 @@ class Runner:
         """Save trained model + adata to `output_dir`.
 
         Writes:
-            {output_dir}/adata.h5ad — AnnData carrying only training results
-                (embedding in `obsm['X_scniche']`; loss / lr_history / early_stop
-                metadata in `uns`). Model scaffolding (graphs) was already popped
-                off `adata.uns` at Runner construction.
-            {output_dir}/model.pt — model + discriminator state dicts and the
-                config needed to rebuild the MGAE/Discriminator pair.
+            {output_dir}/adata.h5ad — AnnData carrying only the downstream-
+                relevant trained result (`obsm['X_scniche']`). Model scaffolding
+                and training diagnostics do not appear in this file.
+            {output_dir}/model.pt — model + discriminator state dicts, rebuild
+                config, and the training diagnostics (loss_history, lr_history,
+                early_stop) that belong with the model rather than the data.
         """
         if not hasattr(self, 'model'):
             raise RuntimeError("Call .fit() before .save().")
@@ -268,6 +268,11 @@ class Runner:
                 'choose_views': self.choose_views,
                 'n_nodes': self.adj[0].shape[0],
                 'mode': 'full',
+            },
+            'training': {
+                'loss_history': self.loss_history,
+                'lr_history': self.lr_history,
+                'early_stop': self.early_stop,
             },
         }, os.path.join(output_dir, 'model.pt'))
 
@@ -345,9 +350,10 @@ class Runner_batch:
         Extra args:
             ari_every: if set, every N epochs snapshot the embedding, KMeans it
                 (with k=ari_k), and compute ARI vs the previous snapshot's labels.
-                Results are appended to adata.uns['ari_history'] as list of
-                (epoch, ari) pairs. ARI >= ~0.98 between consecutive snapshots
-                indicates the embedding has converged.
+                Results are appended to `self.ari_history` as a list of
+                (epoch, ari) pairs and written into model.pt via Runner.save().
+                ARI >= ~0.98 between consecutive snapshots indicates the
+                embedding has converged.
             ari_k: k for the KMeans used in the ARI probe. Pick close to your
                 expected niche count.
             ari_stop_threshold: if set (e.g. 0.98), training stops when the
@@ -524,10 +530,10 @@ class Runner_batch:
         emb.index = self.adata.obs_names[emb.index]
         emb = emb.reindex(self.adata.obs_names)
 
-        self.adata.uns['loss'] = loss_all
-        self.adata.uns['lr_history'] = lr_all
-        self.adata.uns['ari_history'] = ari_history
-        self.adata.uns['early_stop'] = {
+        self.loss_history = loss_all
+        self.lr_history = lr_all
+        self.ari_history = ari_history
+        self.early_stop = {
             'best_epoch': best_epoch + 1,
             'best_loss': best_loss,
             'stopped_epoch': stopped_epoch,
@@ -541,13 +547,13 @@ class Runner_batch:
         """Save trained model + adata to `output_dir`.
 
         Writes:
-            {output_dir}/adata.h5ad — AnnData carrying only training results
-                (embedding in `obsm['X_scniche']`; loss / lr_history / ari_history
-                / early_stop metadata in `uns`). Model scaffolding (dataloader,
-                batch_idx) was already popped off `adata.uns` at Runner_batch
-                construction.
-            {output_dir}/model.pt — model + discriminator state dicts and the
-                config needed to rebuild the MGAE/Discriminator pair.
+            {output_dir}/adata.h5ad — AnnData carrying only the downstream-
+                relevant trained result (`obsm['X_scniche']`). Model scaffolding
+                and training diagnostics do not appear in this file.
+            {output_dir}/model.pt — model + discriminator state dicts, rebuild
+                config, and the training diagnostics (loss_history, lr_history,
+                ari_history, early_stop) that belong with the model rather than
+                the data.
         """
         if not hasattr(self, 'model'):
             raise RuntimeError("Call .fit() before .save().")
@@ -565,5 +571,11 @@ class Runner_batch:
                 'n_nodes': len(self.batch_idx[0]),
                 'batch_idx': self.batch_idx,
                 'mode': 'batch',
+            },
+            'training': {
+                'loss_history': self.loss_history,
+                'lr_history': self.lr_history,
+                'ari_history': self.ari_history,
+                'early_stop': self.early_stop,
             },
         }, os.path.join(output_dir, 'model.pt'))
