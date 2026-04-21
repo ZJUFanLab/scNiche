@@ -1,4 +1,5 @@
 import copy
+import os
 from anndata import AnnData
 from tqdm import tqdm
 import pandas as pd
@@ -61,8 +62,9 @@ class Runner:
 
         self.views = len(self.choose_views)
 
+        # move model scaffolding off adata.uns so adata only carries training results
         self.graph_name = ['g_' + view for view in self.choose_views]
-        self.graph = [self.adata.uns[graph_name] for graph_name in self.graph_name]
+        self.graph = [self.adata.uns.pop(graph_name) for graph_name in self.graph_name]
         self.adj = [g.ndata['adj'].to_dense() for g in self.graph]
         self.mik = np.hstack((g.ndata['mik'] for g in self.graph))
         self.edges = sum(g.number_of_edges() for g in self.graph)
@@ -240,6 +242,35 @@ class Runner:
         self.adata.obsm['X_scniche'] = z.data.cpu().numpy()
         return self.adata
 
+    def save(self, output_dir: str):
+        """Save trained model + adata to `output_dir`.
+
+        Writes:
+            {output_dir}/adata.h5ad — AnnData carrying only training results
+                (embedding in `obsm['X_scniche']`; loss / lr_history / early_stop
+                metadata in `uns`). Model scaffolding (graphs) was already popped
+                off `adata.uns` at Runner construction.
+            {output_dir}/model.pt — model + discriminator state dicts and the
+                config needed to rebuild the MGAE/Discriminator pair.
+        """
+        if not hasattr(self, 'model'):
+            raise RuntimeError("Call .fit() before .save().")
+        os.makedirs(output_dir, exist_ok=True)
+        self.adata.write_h5ad(os.path.join(output_dir, 'adata.h5ad'))
+        torch.save({
+            'model_state': self.model.state_dict(),
+            'discriminator_state': self.model_d.state_dict(),
+            'config': {
+                'in_feats': self.in_feats,
+                'hidden_size_v': self.hidden_size_v,
+                'hidden_size': self.hidden_size,
+                'views': self.views,
+                'choose_views': self.choose_views,
+                'n_nodes': self.adj[0].shape[0],
+                'mode': 'full',
+            },
+        }, os.path.join(output_dir, 'model.pt'))
+
 
 class Runner_batch:
     def __init__(
@@ -255,7 +286,9 @@ class Runner_batch:
         Initialize the Runner_batch class for training scNihce model with batch training strategy.
         """
         self.adata = adata
-        self.dataloader = self.adata.uns['dataloader']
+        # move model scaffolding off adata.uns so adata only carries training results
+        self.dataloader = self.adata.uns.pop('dataloader')
+        self.batch_idx = self.adata.uns.pop('batch_idx')
         self.choose_views = choose_views
         if self.choose_views is None:
             self.choose_views = ['X_cn_norm', 'X_data', 'X_data_nbr']
@@ -327,7 +360,7 @@ class Runner_batch:
         """
 
         # model
-        batch_size = len(self.adata.uns['batch_idx'][0])
+        batch_size = len(self.batch_idx[0])
         self.model = MGAE(self.in_feats, self.hidden_size_v, self.hidden_size, self.views, batch_size)
         self.model_d = Discriminator(latent_dim=self.hidden_size[-1])
         self.model = self.model.to(self.device)
@@ -365,7 +398,6 @@ class Runner_batch:
         # free the dataloader: its multiprocess iterators aren't picklable, which
         # breaks anndata.copy() / adata[mask].copy() downstream.
         self.dataloader = None
-        self.adata.uns.pop('dataloader', None)
         # stateless loss — build once
         mse = torch.nn.MSELoss()
         latent_dim = self.hidden_size[-1]
@@ -486,7 +518,7 @@ class Runner_batch:
         emb = np.array(emb)
         emb = pd.DataFrame(np.reshape(emb, (-1, emb.shape[2])))
 
-        idx = np.array(self.adata.uns['batch_idx']).flatten().tolist()
+        idx = np.array(self.batch_idx).flatten().tolist()
         emb.index = idx
         emb = emb[~emb.index.duplicated()]
         emb.index = self.adata.obs_names[emb.index]
@@ -504,3 +536,34 @@ class Runner_batch:
         }
         self.adata.obsm['X_scniche'] = np.array(emb)
         return self.adata
+
+    def save(self, output_dir: str):
+        """Save trained model + adata to `output_dir`.
+
+        Writes:
+            {output_dir}/adata.h5ad — AnnData carrying only training results
+                (embedding in `obsm['X_scniche']`; loss / lr_history / ari_history
+                / early_stop metadata in `uns`). Model scaffolding (dataloader,
+                batch_idx) was already popped off `adata.uns` at Runner_batch
+                construction.
+            {output_dir}/model.pt — model + discriminator state dicts and the
+                config needed to rebuild the MGAE/Discriminator pair.
+        """
+        if not hasattr(self, 'model'):
+            raise RuntimeError("Call .fit() before .save().")
+        os.makedirs(output_dir, exist_ok=True)
+        self.adata.write_h5ad(os.path.join(output_dir, 'adata.h5ad'))
+        torch.save({
+            'model_state': self.model.state_dict(),
+            'discriminator_state': self.model_d.state_dict(),
+            'config': {
+                'in_feats': self.in_feats,
+                'hidden_size_v': self.hidden_size_v,
+                'hidden_size': self.hidden_size,
+                'views': self.views,
+                'choose_views': self.choose_views,
+                'n_nodes': len(self.batch_idx[0]),
+                'batch_idx': self.batch_idx,
+                'mode': 'batch',
+            },
+        }, os.path.join(output_dir, 'model.pt'))
