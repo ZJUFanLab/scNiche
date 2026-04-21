@@ -3,7 +3,6 @@
 # This project is licensed under the GPL-3.0 License.
 
 
-import scipy.sparse as sp
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -59,11 +58,12 @@ class MGAE(nn.Module):
         fused_adj = torch.clamp(fused_adj, 0, 1)
         fused_adj = torch.round(fused_adj + 0.1)
 
-        # build symmetric adjacency matrix
-        adj_np = fused_adj.detach().cpu().numpy()
-        adj_np += adj_np.T
-        adj_sparse = sp.csr_matrix(adj_np)
-        g = dgl.from_scipy(adj_sparse, device=device)
+        # build symmetric adjacency matrix ON GPU (avoids GPU<->CPU<->scipy roundtrip)
+        with torch.no_grad():
+            sym = fused_adj.detach()
+            sym = sym + sym.T
+            src, dst = (sym > 0).nonzero(as_tuple=True)
+        g = dgl.graph((src.int(), dst.int()), num_nodes=fused_adj.shape[0], device=device)
 
         return fused_adj, g
 
