@@ -105,7 +105,7 @@ class Runner:
         optim = torch.optim.Adam(self.model.parameters(), lr=lr)
         # loss
         pos_weight = torch.Tensor(
-            [float(self.graph[0].adjacency_matrix().to_dense().shape[0] ** 2 - self.edges / 2) / self.edges * 2]
+            [float(self.graph[0].num_nodes() ** 2 - self.edges / 2) / self.edges * 2]
         )
         criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight).to(self.device)
         criterion_m = torch.nn.MSELoss().to(self.device)
@@ -231,7 +231,7 @@ class Runner_batch:
 
                 # loss
                 pos_weight = torch.Tensor(
-                    [float(graphs[0].adjacency_matrix().to_dense().shape[0] ** 2 - edges / 2) / edges * 2]
+                    [float(graphs[0].num_nodes() ** 2 - edges / 2) / edges * 2]
                 )
                 criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight).to(self.device)
                 criterion_m = torch.nn.MSELoss().to(self.device)
